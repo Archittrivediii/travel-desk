@@ -272,7 +272,7 @@ CREATE TABLE IF NOT EXISTS pms_approvals (
   appraisal_id text NOT NULL REFERENCES pms_appraisals(id) ON DELETE CASCADE,
   level        smallint NOT NULL,                 -- 0 = the employee, 1-4 = L1-L4
   actor        text NOT NULL REFERENCES users(id),
-  action       text NOT NULL,                     -- submitted | approved | returned
+  action       text NOT NULL,                     -- submitted | approved | returned | reopened
   note         text NOT NULL DEFAULT '',
   at           timestamptz NOT NULL DEFAULT now()
 );
@@ -284,6 +284,9 @@ CREATE INDEX IF NOT EXISTS pms_approvals_idx ON pms_approvals (appraisal_id, id)
 ALTER TABLE pms_appraisals ADD COLUMN IF NOT EXISTS version integer NOT NULL DEFAULT 0;
 ALTER TABLE pms_appraisals ADD COLUMN IF NOT EXISTS file_id bigint;
 UPDATE pms_appraisals SET version = 1 WHERE stage > 0 AND version = 0;   -- forms that were already sent before versions existed
+-- When the approver last got a reminder, and when the form was last reported to the CHRO as stuck.
+ALTER TABLE pms_appraisals ADD COLUMN IF NOT EXISTS reminded_at timestamptz;
+ALTER TABLE pms_appraisals ADD COLUMN IF NOT EXISTS escalated_at timestamptz;
 CREATE TABLE IF NOT EXISTS pms_files (
   id           bigserial PRIMARY KEY,
   appraisal_id text NOT NULL REFERENCES pms_appraisals(id) ON DELETE CASCADE,

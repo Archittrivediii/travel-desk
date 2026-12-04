@@ -325,6 +325,8 @@ td input{width:96px;background:var(--surface-2);border:1px solid var(--line);bor
 .kgrid td.kc{text-align:center;font-size:11px;padding:2px}
 .kdel{font-size:14px;line-height:1;padding:0 4px}
 .kgrid td.kn{text-align:right;padding:2px 6px}
+.kgrid td.kchg,.vtbl td.kchg{background:rgba(255,190,0,.22)}
+.pchg{font-size:11px;font-weight:700;color:var(--ink);background:rgba(255,190,0,.22);padding:2px 6px;white-space:nowrap}
 .kin{width:100%;border:0;background:transparent;color:var(--ink);font:inherit;font-size:11px;padding:3px 5px;border-radius:0;min-height:24px}
 .kin[readonly],.kin:disabled{background:var(--wlabel);color:var(--ink-2)}
 .kta{resize:none;display:block;line-height:1.3}
@@ -750,7 +752,11 @@ function reportView(){
 }
 
 /* ---------- Performance (PMS) ---------- */
+// The financial year (April to March) that today falls in, e.g. '2026-27'.
+function pmsPrevYear(y){var n=Number(String(y).slice(0,4))-1;return n+'-'+String((n+1)%100).padStart(2,'0')}
+function pmsCurYear(){var d=new Date(),y=d.getMonth()>=3?d.getFullYear():d.getFullYear()-1;return y+'-'+String((y+1)%100).padStart(2,'0')}
 var PMS_TYPES=['Setting New KRA','Mid Year Appraisal','Annual Appraisal'],PMS_YEARS=['2024-25','2025-26','2026-27'],PMS_TIMELINES=['Monthly','Daily','H1','H2','Yearly','Ongoing'];
+if(PMS_YEARS.indexOf(pmsCurYear())<0)PMS_YEARS.push(pmsCurYear());
 var PMS_PAGES=['Page 1 - Quantitative Goals /Key Result Areas','Page 2 - Values assessment','Page 3 - Comments & scoring Key','Page 4 - Submission & approval status','Page 5 - Timelines','Page 6 - Send for approval'];
 function pnum(v){if(v===''||v==null)return null;var n=Number(v);return isFinite(n)?n:null}
 function pmsCalc(r){
@@ -771,19 +777,35 @@ function pmsInit(p){
 }
 function pmsOpen(emp,type,year){
   UI.pms=UI.pms||{};UI.pms.loading=true;
-  api('POST','/api/pms/open',{emp:emp||UI.uid,type:type||'Setting New KRA',year:year||'2025-26'}).then(function(p){pmsInit(p);render()}).catch(function(e){UI.pms.loading=false;UI.pms.err=e.message||'Could not open the appraisal.';fail(e);render()});
+  api('POST','/api/pms/open',{emp:emp||UI.uid,type:type||'Setting New KRA',year:year||pmsCurYear()}).then(function(p){pmsInit(p);render()}).catch(function(e){UI.pms.loading=false;UI.pms.err=e.message||'Could not open the appraisal.';fail(e);render()});
 }
 function fd(iso){return iso?iso.slice(8,10)+'/'+iso.slice(5,7)+'/'+iso.slice(0,4):''}
+// What changed since the last kept version: {cls, title} for one cell. Rows are matched by their S. No.
+var PMS_DIFF_NUM={threshold:1,target:1,weight:1,selfAch:1,mgrAch:1};
+function pmsDiff(prev,i,f,v){
+  if(!prev)return {cls:'',title:''};
+  var o=prev.kras[i];
+  if(!o)return {cls:' kchg',title:' title="New row since v'+prev.version+'"'};
+  var a=PMS_DIFF_NUM[f]?pnum(v):String(v==null?'':v).trim(),b=PMS_DIFF_NUM[f]?pnum(o[f]):String(o[f]==null?'':o[f]).trim();
+  if(a===b)return {cls:'',title:''};
+  return {cls:' kchg',title:' title="'+esc('Changed since v'+prev.version+'. Was: '+(b==null||b===''?'(empty)':b))+'"'};
+}
+function pmsDiffNote(prev,n){
+  if(!prev)return '';
+  var gone=Math.max(0,prev.kras.length-n);
+  return '<span class="pchg" title="Cells that changed since the last kept version are highlighted. Point at a cell to see the earlier value.">Changes since v'+prev.version+' highlighted'+(gone?' &middot; '+gone+' row'+(gone>1?'s':'')+' removed':'')+'</span>';
+}
 function pmsRowHtml(r,i,can){
-  var ro=function(on){return on?'':' readonly tabindex="-1"'},goal=can.self||can.mgr,c=pmsCalc(r);
+  var ro=function(on){return on?'':' readonly tabindex="-1"'},goal=can.self||can.mgr,c=pmsCalc(r),pv=UI.pms&&UI.pms.p&&UI.pms.p.prev;
+  var td=function(f,inner){var d=pmsDiff(pv,i,f,r[f]);return '<td class="'+d.cls.trim()+'"'+d.title+'>'+inner+'</td>'};
   var inp=function(f,v,ed,extra){return '<input class="kin" data-kf="'+f+'" data-i="'+i+'" value="'+esc(v)+'"'+ro(ed)+(extra||'')+'>'};
   var sel='<select class="kin" data-kf="timeline" data-i="'+i+'"'+(goal?'':' disabled')+'>'+PMS_TIMELINES.map(function(t){return '<option'+(r.timeline===t?' selected':'')+'>'+t+'</option>'}).join('')+'</select>';
   return '<tr data-row="'+i+'"><td class="kc"><div>'+(i+1<10?'0':'')+(i+1)+'</div>'+(goal?'<button type="button" class="linkbtn kdel" data-act="pms-del" data-id="'+i+'" title="Remove this row" aria-label="Remove row '+(i+1)+'">&times;</button>':'')+'</td>'+
-    '<td><textarea class="kin kta" data-kf="kra" data-i="'+i+'" rows="2"'+ro(goal)+' aria-label="Key Result Area '+(i+1)+'">'+esc(r.kra)+'</textarea></td>'+
-    '<td>'+inp('source',r.source,goal)+'</td><td>'+inp('threshold',r.threshold,goal,' inputmode="decimal"')+'</td><td>'+inp('target',r.target,goal,' inputmode="decimal"')+'</td><td>'+inp('weight',r.weight,goal,' inputmode="decimal"')+'</td>'+
-    '<td>'+sel+'</td><td>'+inp('selfAch',r.selfAch,can.self&&can.rate,' inputmode="decimal"')+'</td><td>'+inp('mgrAch',r.mgrAch,can.mgr&&can.rate,' inputmode="decimal"')+'</td>'+
+    td('kra','<textarea class="kin kta" data-kf="kra" data-i="'+i+'" rows="2"'+ro(goal)+' aria-label="Key Result Area '+(i+1)+'">'+esc(r.kra)+'</textarea>')+
+    td('source',inp('source',r.source,goal))+td('threshold',inp('threshold',r.threshold,goal,' inputmode="decimal"'))+td('target',inp('target',r.target,goal,' inputmode="decimal"'))+td('weight',inp('weight',r.weight,goal,' inputmode="decimal"'))+
+    td('timeline',sel)+td('selfAch',inp('selfAch',r.selfAch,can.self&&can.rate,' inputmode="decimal"'))+td('mgrAch',inp('mgrAch',r.mgrAch,can.mgr&&can.rate,' inputmode="decimal"'))+
     '<td class="kn" id="kp'+i+'">'+c.pct.toFixed(2)+'</td><td class="kn" id="ks'+i+'">'+c.score.toFixed(2)+'</td>'+
-    '<td><textarea class="kin kta" data-kf="remarks" data-i="'+i+'" rows="2"'+ro(goal)+' aria-label="Specific remarks '+(i+1)+'">'+esc(r.remarks)+'</textarea></td></tr>';
+    td('remarks','<textarea class="kin kta" data-kf="remarks" data-i="'+i+'" rows="2"'+ro(goal)+' aria-label="Specific remarks '+(i+1)+'">'+esc(r.remarks)+'</textarea>')+'</tr>';
 }
 function pmsTotals(){
   var rows=UI.pms.rows,w=0,sc=0;rows.forEach(function(r,i){w+=pnum(r.weight)||0;sc+=pmsCalc(r).score});
@@ -819,8 +841,10 @@ function viewPms(){
     '<tr class="ks"><th>S. No</th><th></th><th>WFX/Excel Sheet/ E-mails/ Files/ Hardcopy Record etc.</th><th>% achievement below which score will be zero.</th><th>INR/USD/ %age/ Score/ Raw numbers</th><th>Total = 100%</th><th>Monthly/Daily/ H1/H2/ Yearly/ ongoing</th><th>Achievement (As per appraisee)</th><th>Achievement (As per Appraiser)</th><th>Achievement in %age</th><th>Net score</th><th></th></tr></thead>';
   var body=P.rows.map(function(r,i){return pmsRowHtml(r,i,can)}).join('')||'<tr><td colspan="12" class="emptyc">No Key Result Areas yet. Press Add to create the first one.</td></tr>';
   var grid='<div class="kscroll"><table class="kgrid"><colgroup>'+cols.map(function(w){return '<col style="width:'+w+'%">'}).join('')+'</colgroup>'+th+'<tbody id="pms-body">'+body+'</tbody></table></div>';
-  var role=p.blocked?p.blocked:!can.rate?'Setting goals: add the Key Result Areas, targets and weightage. Ratings are entered in the Mid Year and Annual appraisals.':can.self&&!can.mgr?'You are filling in your own appraisal: you can edit the goals and your self rating.':(can.mgr?'You are the reporting manager: you can edit the goals and the manager rating.':(p.approval?p.approval.text:''));
-  var foot='<div class="pfoot"><input class="wf pno" readonly aria-label="PMS number" placeholder="Generated on save" value="'+esc(p.appraisal.no||'')+'"><span class="pver" title="The version goes up each time the form is submitted for approval">Version '+esc(pmsVerLabel(p))+'</span><button class="wbtn" type="button" data-act="ver-hist">Versions</button><button class="wbtn" type="button" data-act="pms-save"'+(p.blocked?' disabled':'')+'>Save</button><button class="wbtn" type="button" data-act="pms-add"'+(p.blocked?' disabled':'')+'>Add</button>'+
+  var locked=!p.blocked&&!can.self&&!can.mgr,off=p.blocked||locked?' disabled':'';
+  var role=p.blocked?p.blocked:locked?((p.approval&&p.approval.text)||'')+' This form cannot be changed now.'+(p.appraisal.stage===5?' To set new KRAs, choose the next Year of Appraisal.':''):!can.rate?'Setting goals: add the Key Result Areas, targets and weightage. Ratings are entered in the Mid Year and Annual appraisals.':can.self&&!can.mgr?'You are filling in your own appraisal: you can edit the goals and your self rating.':(can.mgr?'You are the reporting manager: you can edit the goals and the manager rating.':(p.approval?p.approval.text:''));
+  var foot='<div class="pfoot"><input class="wf pno" readonly aria-label="PMS number" placeholder="Generated on save" value="'+esc(p.appraisal.no||'')+'"><span class="pver" title="The version goes up each time the form is submitted for approval">Version '+esc(pmsVerLabel(p))+'</span><button class="wbtn" type="button" data-act="ver-hist">Versions</button><button class="wbtn" type="button" data-act="pms-save"'+off+'>Save</button><button class="wbtn" type="button" data-act="pms-add"'+off+'>Add</button>'+
+    (P.type==='Setting New KRA'&&!off?'<button class="wbtn" type="button" data-act="pms-copy" title="Fill this form with the goals of the year before">Copy from '+esc(pmsPrevYear(P.year))+'</button>':'')+pmsDiffNote(p.prev,P.rows.length)+
     '<span class="pmsg" id="pms-msg" role="status">'+esc(P.msg||role)+'</span>'+
     '<span class="ptot">Total = <input class="wf" id="pms-w" readonly aria-label="Total weightage" value="'+tt.w.toFixed(2)+'"'+(Math.abs(tt.w-100)>0.001?' style="color:var(--bad)"':'')+'></span>'+
     '<span class="ptot">Score <input class="wf" id="pms-s" readonly aria-label="Total score" value="'+tt.score.toFixed(2)+'"><input class="wf" id="pms-s5" readonly title="Final score = Total score / 100 &times; 80" aria-label="Final score" value="'+(tt.score/100*80).toFixed(2)+'"></span></div>';
@@ -927,13 +951,15 @@ function viewPmsVersions(P,p){
   var head='<div class="vhbar"><button class="wbtn" type="button" data-act="'+(P.vview?'ver-back':'ver-close')+'">'+(P.vview?'Back to the list':'Back to the form')+'</button><span class="vht">Versions of this form &middot; '+esc(p.appraisal.type)+' '+esc(p.appraisal.year)+'</span></div>';
   if(P.vview){
     var v=P.vview,sn=v.snapshot||{kras:[],comments:{}},tot=0,tw=0;
-    var rows=sn.kras.map(function(r,i){var c=pmsCalc(r);tot+=c.score;tw+=pnum(r.weight)||0;return '<tr><td>'+(i+1)+'</td><td>'+esc(r.kra)+'</td><td>'+esc(r.source)+'</td><td class="num">'+esc(r.threshold==null?'':r.threshold)+'</td><td class="num">'+esc(r.target==null?'':r.target)+'</td><td class="num">'+esc(r.weight==null?'':r.weight)+'</td><td>'+esc(r.timeline)+'</td><td class="num">'+esc(r.selfAch==null?'':r.selfAch)+'</td><td class="num">'+esc(r.mgrAch==null?'':r.mgrAch)+'</td><td class="num">'+c.pct.toFixed(2)+'</td><td class="num">'+c.score.toFixed(2)+'</td><td>'+esc(r.remarks||'')+'</td></tr>'}).join('');
+    var rows=sn.kras.map(function(r,i){var c=pmsCalc(r);tot+=c.score;tw+=pnum(r.weight)||0;
+      var cell=function(f,num){var d=pmsDiff(v.prev,i,f,r[f]);return '<td class="'+((num?'num':'')+d.cls).trim()+'"'+d.title+'>'+esc(r[f]==null?'':r[f])+'</td>'};
+      return '<tr><td>'+(i+1)+'</td>'+cell('kra')+cell('source')+cell('threshold',1)+cell('target',1)+cell('weight',1)+cell('timeline')+cell('selfAch',1)+cell('mgrAch',1)+'<td class="num">'+c.pct.toFixed(2)+'</td><td class="num">'+c.score.toFixed(2)+'</td>'+cell('remarks')+'</tr>'}).join('');
     var tbl='<div class="wgridwrap"><table class="wgrid vtbl"><tr><th>S. No</th><th>Key Result Area</th><th>Source</th><th>Threshold</th><th>Target</th><th>Weightage</th><th>Timeline</th><th>Self rating</th><th>Manager rating</th><th>% age</th><th>Score</th><th>Remarks</th></tr>'+rows+
       '<tr class="vtot"><td></td><td>Total</td><td></td><td></td><td></td><td class="num">'+tw.toFixed(2)+'</td><td></td><td></td><td></td><td></td><td class="num">'+tot.toFixed(2)+'</td><td></td></tr></table></div>';
     var cm=sn.comments||{},labels=[['appraiser','Appraiser comments'],['action','Specific action'],['reviewer','Reviewer comments'],['appraisee','Appraisee comments'],['hr','HR comment']];
     var cmh=labels.filter(function(l){return cm[l[0]]}).map(function(l){return '<div class="vcm"><b>'+l[1]+'</b><div>'+esc(cm[l[0]])+'</div></div>'}).join('');
     var pdf=sn.file?'<a class="pdfl" href="/api/pms/file/'+esc(sn.file.id)+'" target="_blank" rel="noopener" download>'+esc(sn.file.name)+'</a> <span class="pdfs">('+pmsFileSize(sn.file.size)+')</span>':'<span class="pdfs">No PDF</span>';
-    var sum='<div class="vsum"><b>Version '+v.version+'</b> &middot; '+esc(v.outcome)+(v.endedBy?' by '+esc(v.endedBy):'')+' on '+esc(pmsDate(v.endedAt))+(v.submittedBy?' &middot; submitted by '+esc(v.submittedBy)+' on '+esc(pmsDate(v.submittedAt)):'')+(v.note?'<div>Reason: '+esc(v.note)+'</div>':'')+'<div>Supporting PDF: '+pdf+'</div><div class="vro">This is a read-only copy of the form as it stood when this version ended.</div></div>';
+    var sum='<div class="vsum"><b>Version '+v.version+'</b> &middot; '+esc(v.outcome)+(v.endedBy?' by '+esc(v.endedBy):'')+' on '+esc(pmsDate(v.endedAt))+(v.submittedBy?' &middot; submitted by '+esc(v.submittedBy)+' on '+esc(pmsDate(v.submittedAt)):'')+(v.note?'<div>Reason: '+esc(v.note)+'</div>':'')+'<div>Supporting PDF: '+pdf+'</div><div class="vro">This is a read-only copy of the form as it stood when this version ended.</div>'+(v.prev?'<div style="margin-top:4px">'+pmsDiffNote(v.prev,sn.kras.length)+'</div>':'')+'</div>';
     return '<div class="kscroll cs"><div class="vwrap">'+head+sum+tbl+cmh+'</div></div>';
   }
   var cur='';
@@ -1001,6 +1027,7 @@ function viewPmsSend(P,p){
   });
   [4,5,6].forEach(function(n){var c=n===4?A.chain[3]:null;rows+=row('L'+n+' Manager (Email ID)','<input class="wf vf vgrey" readonly aria-label="L'+n+' Manager (Email ID)" value="'+esc(c&&c.id?apLabel(c):'')+'">')});
   rows+=row('','<div class="vact"><button class="wbtn vsub" type="button" data-act="ap-submit"'+(A.canSubmit&&!p.blocked?'':' disabled')+'>'+(A.final?'Approve':'Submit')+'</button></div>');
+  if(A.canReopen)rows+=row('Reason to reopen','<div class="vback"><input class="wf vf" id="ap-reopen" maxlength="1000" placeholder="Needed to reopen it" aria-label="Reason to reopen"><button class="wbtn" type="button" data-act="ap-reopen">Reopen for changes</button></div>');
   if(A.canReturn)rows+=row('Reason to send back','<div class="vback"><input class="wf vf" id="ap-note" maxlength="1000" placeholder="Needed to send it back" aria-label="Reason to send back"><button class="wbtn" type="button" data-act="ap-return">Send back</button></div>');
   var box='<div class="vbox"><div class="vgrid6">'+rows+'</div><div class="vbar" id="pms-msg" role="status">'+esc(P.msg||A.text||'')+'</div></div>';
   var set='';
@@ -1299,6 +1326,19 @@ document.addEventListener('click',function(e){
     if(!note){pmsMsg('Write the reason for sending it back.');return}
     if(!window.confirm('Send this appraisal back to the employee?'))return;
     return run(api('POST','/api/pms/approval/return',{emp:Pf.emp,type:Pf.type,year:Pf.year,note:note}),'Sent back',function(r){pmsInit(r);UI.pms.msg='';if(UI.pc)UI.pc.loaded=false})}
+  else if(a==='ap-reopen'){
+    var Po=UI.pms;if(!Po||!Po.p)return;var ri=document.getElementById('ap-reopen'),rn=ri?ri.value.trim():'';
+    if(!rn){pmsMsg('Write the reason for reopening it.');return}
+    if(!window.confirm('Reopen this approved appraisal? It goes back to the employee as a draft, and the approved copy is kept in Versions.'))return;
+    return run(api('POST','/api/pms/reopen',{emp:Po.emp,type:Po.type,year:Po.year,note:rn}),'Reopened',function(r){pmsInit(r);UI.pms.msg='';if(UI.pc)UI.pc.loaded=false})}
+  else if(a==='pms-copy'){
+    var Pk=UI.pms;if(!Pk||!Pk.p)return;
+    if(Pk.rows.some(function(r){return String(r.kra||'').trim()})&&!window.confirm('Replace the rows in this form with the goals of '+pmsPrevYear(Pk.year)+'?'))return;
+    api('POST','/api/pms/kras/previous',{emp:Pk.emp,type:Pk.type,year:Pk.year}).then(function(r){
+      if(!r.rows.length){pmsMsg('No KRAs were found for '+r.year+'.');return}
+      Pk.rows=r.rows.map(function(k){return {id:null,sno:k.sno,kra:k.kra||'',source:k.source||'',threshold:pnum(k.threshold)==null?'':pnum(k.threshold),target:pnum(k.target)==null?'':pnum(k.target),weight:pnum(k.weight)==null?'':pnum(k.weight),timeline:k.timeline||'Ongoing',selfAch:'',mgrAch:'',remarks:''}});
+      Pk.dirty=true;Pk.msg='Copied '+r.rows.length+' KRA'+(r.rows.length>1?'s':'')+' from '+r.year+'. Change what is needed, then press Save.';render();
+    }).catch(fail);return}
   else if(a==='aps-save'){
     var Pg=UI.pms;if(!Pg||!Pg.aps)return;
     return run(api('POST','/api/pms/approvers/save',{emp:Pg.emp,type:Pg.type,year:Pg.year,chro:Pg.aps.chro,fh:Pg.aps.fh}),'Approvers saved',function(r){pmsInit(r);UI.pms.msg='Approvers saved.'})}

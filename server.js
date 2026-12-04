@@ -385,6 +385,17 @@ async function pmsNumber(emp, year) {
   return r ? r.cycle_no : null;
 }
 
+// A Mid Year form can be started only once the KRAs of that year are approved. A form that already exists is left alone.
+const PMS_MID_WAIT = 'The KRAs for this year must be approved before the Mid Year appraisal can start.';
+async function pmsMidWaiting(emp, type, year, a) {
+  if (type !== 'Mid Year Appraisal' || a) return false;
+  const kf = (await q(`SELECT stage FROM pms_appraisals WHERE emp = $1 AND year = $2 AND type = 'Setting New KRA'`, [emp, year])).rows[0];
+  return !kf || kf.stage !== 5;
+}
+async function pmsCheckStart(k, a) {
+  if (await pmsMidWaiting(k.emp, k.type, k.year, a)) throw new HttpError(409, PMS_MID_WAIT);
+}
+
 const KRA_COLS = `k.sno, k.kra, k.source, k.threshold, k.target, k.weight, k.timeline`;
 
 async function pmsPayload(actor, empId, type, year) {
@@ -409,7 +420,8 @@ async function pmsPayload(actor, empId, type, year) {
                       WHERE k.appraisal_id = (SELECT p.id FROM pms_appraisals p WHERE p.emp = $1 AND p.year = $2 AND p.type IN ('Setting New KRA', 'Mid Year Appraisal') AND p.type <> $3
                                                ORDER BY CASE p.type WHEN 'Mid Year Appraisal' THEN 1 ELSE 2 END LIMIT 1) ORDER BY k.sno`, [empId, year, type])).rows;
   }
-  const blocked = type !== 'Setting New KRA' && !no ? 'Set and save the KRAs for this year first (choose Type: Setting New KRA).' : '';
+  const blocked = type !== 'Setting New KRA' && !no ? 'Set and save the KRAs for this year first (choose Type: Setting New KRA).'
+    : (await pmsMidWaiting(empId, type, year, a)) ? PMS_MID_WAIT : '';
   const values = await pmsValues(empId, type, year, a);
   const timelines = await pmsTimelines(actor);
   const comments = { appraiser: a ? a.cmt_appraiser : '', action: a ? a.cmt_action : '', reviewer: a ? a.cmt_reviewer : '', appraisee: a ? a.cmt_appraisee : '', hr: a ? a.cmt_hr : '' };
@@ -419,7 +431,10 @@ async function pmsPayload(actor, empId, type, year) {
   const history = a ? (await q(`SELECT v.version, v.submitted_at AS "submittedAt", su.name AS "submittedBy", v.outcome, v.ended_at AS "endedAt", eu.name AS "endedBy", v.note
                                   FROM pms_versions v LEFT JOIN users su ON su.id = v.submitted_by LEFT JOIN users eu ON eu.id = v.ended_by
                                  WHERE v.appraisal_id = $1 ORDER BY v.version DESC`, [a.id])).rows : [];
-  return { file, version: { number: a ? a.version : 0, history }, employee: emp, team, appraisal: { id: a ? a.id : null, no, type, year, status: a ? a.status : 'Draft', stage: a ? a.stage : 0 }, kras, can: { self: R.self, mgr: R.mgr, rev: R.rev, hr: R.hr }, blocked, values, comments, timelines, approval };
+  // The copy to compare with: the latest kept version before the current round (while a draft: the one that was sent back or reopened).
+  const pv = a ? (await q(`SELECT version, snapshot->'kras' AS kras FROM pms_versions WHERE appraisal_id = $1 AND version <= $2 ORDER BY version DESC LIMIT 1`,
+    [a.id, a.version - (a.stage > 0 ? 1 : 0)])).rows[0] : null;
+  return { file, prev: pv ? { version: pv.version, kras: pv.kras || [] } : null, version: { number: a ? a.version : 0, history }, employee: emp, team, appraisal: { id: a ? a.id : null, no, type, year, status: a ? a.status : 'Draft', stage: a ? a.stage : 0 }, kras, can: { self: R.self, mgr: R.mgr, rev: R.rev, hr: R.hr }, blocked, values, comments, timelines, approval };
 }
 
 
@@ -453,6 +468,17 @@ async function pmsValues(emp, type, year, a) {
 route('POST', '/api/pms/open', async ({ actor, body }) => {
   const k = pmsKey(body, actor);
   return pmsPayload(actor, k.emp, k.type, k.year);
+});
+
+// The goals of the year before (from its latest form: Annual, else Mid Year, else Setting New KRA), to copy into a new form.
+route('POST', '/api/pms/kras/previous', async ({ actor, body }) => {
+  const k = pmsKey(body, actor);
+  await pmsAccess(actor, k.emp);
+  const py = (k.y - 1) + '-' + String(k.y % 100).padStart(2, '0');
+  const p = (await q(`SELECT id FROM pms_appraisals WHERE emp = $1 AND year = $2 AND EXISTS (SELECT 1 FROM pms_kras x WHERE x.appraisal_id = pms_appraisals.id)
+                      ORDER BY CASE type WHEN 'Annual Appraisal' THEN 1 WHEN 'Mid Year Appraisal' THEN 2 ELSE 3 END LIMIT 1`, [k.emp, py])).rows[0];
+  const rows = p ? (await q(`SELECT ${KRA_COLS} FROM pms_kras k WHERE k.appraisal_id = $1 ORDER BY k.sno`, [p.id])).rows : [];
+  return { year: py, rows };
 });
 
 // Saves the KRA table. The appraisee can change the self rating (H), the manager the manager rating (I);
@@ -504,11 +530,12 @@ route('POST', '/api/pms/save', async ({ actor, body }) => {
       if (!rows.length) throw bad('Add at least one Key Result Area before saving.');
       if (!no) {
         const n = (await q(`SELECT nextval('pms_seq')::int AS n`)).rows[0].n;
-        no = 'PMS' + String((k.y + 1) % 100).padStart(2, '0') + '-' + String((k.y + 2) % 100).padStart(2, '0') + '-' + String(n).padStart(4, '0');
+        no = 'PMS' + String(k.y % 100).padStart(2, '0') + '-' + String((k.y + 1) % 100).padStart(2, '0') + '-' + String(n).padStart(4, '0');
       }
     } else if (!no) {
       throw new HttpError(409, 'Set and save the KRAs for this year first (choose Type: Setting New KRA).');
     }
+    await pmsCheckStart(k, a);
     const id = no + '-' + (k.type === 'Setting New KRA' ? 'K' : k.type === 'Mid Year Appraisal' ? 'M' : 'A');
     await q(`INSERT INTO pms_appraisals (id, emp, type, year, cycle_no) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (emp, type, year) DO NOTHING`, [id, k.emp, k.type, k.year, no]);
     a = (await q(`SELECT id, status FROM pms_appraisals WHERE emp = $1 AND type = $2 AND year = $3`, [k.emp, k.type, k.year])).rows[0];
@@ -554,6 +581,7 @@ route('POST', '/api/pms/values/save', async ({ actor, body }) => {
     };
   });
   if (!a) {
+    await pmsCheckStart(k, a);
     const id = no + '-' + (k.type === 'Mid Year Appraisal' ? 'M' : 'A');
     await q(`INSERT INTO pms_appraisals (id, emp, type, year, cycle_no) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (emp, type, year) DO NOTHING`, [id, k.emp, k.type, k.year, no]);
     a = (await q(`SELECT id, status, values_weight FROM pms_appraisals WHERE emp = $1 AND type = $2 AND year = $3`, [k.emp, k.type, k.year])).rows[0];
@@ -584,6 +612,7 @@ route('POST', '/api/pms/comments/save', async ({ actor, body }) => {
   const sent = (f) => typeof c[f] === 'string';
   if (['appraiser', 'action', 'appraisee', 'reviewer', 'hr'].some((f) => sent(f) && c[f].length > 4000)) throw bad('Each comment can have up to 4000 characters.');
   if (!a) {
+    await pmsCheckStart(k, a);
     await q(`INSERT INTO pms_appraisals (id, emp, type, year, cycle_no) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (emp, type, year) DO NOTHING`, [no + '-' + PMS_TYPE_CODE[k.type], k.emp, k.type, k.year, no]);
     a = (await q(`SELECT id, status FROM pms_appraisals WHERE emp = $1 AND type = $2 AND year = $3`, [k.emp, k.type, k.year])).rows[0];
   }
@@ -654,11 +683,13 @@ async function pmsApprovalInfo(actor, acc, emp, a, no) {
   const since = lastSub < 0 ? hist : hist.slice(lastSub);
   const lastAct = since[since.length - 1];
   const wasReturned = !!lastAct && lastAct.action === 'returned';
+  const wasReopened = !!lastAct && lastAct.action === 'reopened';
   const steps = chain.map((c) => {
     if (!c.id) return { level: c.level, email: '', status: '', title: '' };
     const h = since.filter((x) => x.level === c.level).pop();
     let status = '';
-    if (wasReturned) status = lastAct.level === c.level ? 'Returned' : '';
+    if (wasReopened) status = '';
+    else if (wasReturned) status = lastAct.level === c.level ? 'Returned' : '';
     else if (h) status = h.action === 'approved' ? 'Approved' : 'Returned';
     else if (stage === c.level) status = 'Submitted';
     return { level: c.level, email: c.email || c.name, status, title: h ? h.by + ' on ' + fmtDate(h.at) + (h.note ? ': ' + h.note : '') : '' };
@@ -675,6 +706,7 @@ async function pmsApprovalInfo(actor, acc, emp, a, no) {
   else if (!a) text = 'Save this form first, then send it for approval.';
   else if (needFile) text = 'Attach the PDF on Page 1 first (what you did on the tasks given by the company), then submit.';
   else if (stage === 5) text = 'Approved on ' + fmtDate(last && last.at) + vt + '.';
+  else if (stage === 0 && wasReopened) text = 'Reopened by ' + lastAct.by + ' on ' + fmtDate(lastAct.at) + ': ' + lastAct.note + (acc.self ? ' Make your changes and submit it again.' : '');
   else if (stage === 0 && wasReturned) text = 'Sent back by ' + lastAct.by + ' on ' + fmtDate(lastAct.at) + ': ' + lastAct.note + (acc.self ? ' Make your changes and submit it again.' : '');
   else if (stage === 0) text = acc.self ? 'Choose the approvers and press Submit. The appraisal goes to L1 first.' : 'Not submitted yet. The employee has not sent it for approval.';
   else if (mine) text = next ? 'This appraisal is with you' + vt + '. Add your part, then press Submit to send it to L' + next + ' (' + chain[next - 1].name + ').' : 'This appraisal is with you' + vt + '. Press Approve to approve it. This is the last step.';
@@ -685,7 +717,7 @@ async function pmsApprovalInfo(actor, acc, emp, a, no) {
     const us = (await q(`SELECT id, name, COALESCE(email, '') AS email, dept FROM users ORDER BY name`)).rows;
     settings = { chro: st.chro, fh: st.fh, depts: [...new Set(us.map((u) => u.dept))].sort(), users: us };
   }
-  return { stage, chain, steps, finalStatus: stage === 5 ? 'Approved' : '', canPick, canSubmit: (stage === 0 && acc.self && !!a && !needFile) || mine, canReturn: mine, final: mine && !next, text, options, settings };
+  return { stage, chain, steps, finalStatus: stage === 5 ? 'Approved' : '', canPick, canSubmit: (stage === 0 && acc.self && !!a && !needFile) || mine, canReturn: mine, canReopen: stage === 5 && !!st.chro && st.chro === actor.id && emp.id !== actor.id, final: mine && !next, text, options, settings };
 }
 
 // ----- Versions: a copy of the form is kept each time a round ends (sent back, or approved) -----
@@ -699,13 +731,13 @@ async function pmsSnapshot(a) {
     file: f ? { id: Number(f.id), name: f.name, size: f.size } : null,
   };
 }
-async function pmsCloseVersion(a, outcome, actorId, note) {
+async function pmsCloseVersion(a, outcome, actorId, note, endedAt) {
   const snap = await pmsSnapshot(a);
   const sub = (await q(`SELECT actor, at FROM pms_approvals WHERE appraisal_id = $1 AND action = 'submitted' ORDER BY id DESC LIMIT 1`, [a.id])).rows[0] || {};
-  await q(`INSERT INTO pms_versions (appraisal_id, version, submitted_at, submitted_by, outcome, ended_by, note, snapshot)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+  await q(`INSERT INTO pms_versions (appraisal_id, version, submitted_at, submitted_by, outcome, ended_by, note, snapshot, ended_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, COALESCE($9::timestamptz, now()))
            ON CONFLICT (appraisal_id, version) DO UPDATE SET outcome = EXCLUDED.outcome, ended_at = now(), ended_by = EXCLUDED.ended_by, note = EXCLUDED.note, snapshot = EXCLUDED.snapshot`,
-    [a.id, Math.max(1, a.version), sub.at || null, sub.actor || null, outcome, actorId, note || '', JSON.stringify(snap)]);
+    [a.id, Math.max(1, a.version), sub.at || null, sub.actor || null, outcome, actorId, note || '', JSON.stringify(snap), endedAt || null]);
 }
 // Removes a PDF that is neither attached now nor kept by a saved version.
 async function pmsDropFileIfUnused(appraisalId, fileId) {
@@ -727,6 +759,16 @@ async function notifyPms(a, event, toId, by, note) {
       subject = (a.cycle_no || a.id) + ': ' + emp.name + ' - waiting for you';
       body = 'Hello ' + to.name + ',\n\n' + emp.name + "'s " + what + ' has been sent to you by ' + by + '.' +
         '\n\nTo review it: open Performance, choose ' + emp.name + ' in "Name of Employee" (marked "waiting for you"), add your part and press Submit on Page 6.' + link;
+    } else if (event === 'reopened') {
+      subject = (a.cycle_no || a.id) + ': reopened for changes';
+      body = 'Hello ' + to.name + ',\n\nYour ' + what + ' was approved, and ' + by + ' has reopened it so it can be changed.\n\nReason: ' + note + '\n\nPlease make the changes and submit it again.' + link;
+    } else if (event === 'reminder') {
+      subject = 'Reminder - ' + (a.cycle_no || a.id) + ': ' + emp.name + ' - waiting for you';
+      body = 'Hello ' + to.name + ',\n\n' + emp.name + "'s " + what + ' has been waiting for you since ' + note + '.' +
+        '\n\nTo review it: open Performance, choose ' + emp.name + ' in "Name of Employee" (marked "waiting for you"), add your part and press Submit on Page 6.' + link;
+    } else if (event === 'stuck') {
+      subject = (a.cycle_no || a.id) + ': ' + emp.name + ' - waiting with ' + by;
+      body = 'Hello ' + to.name + ',\n\n' + emp.name + "'s " + what + ' has been waiting with ' + by + ' since ' + note + ' and has not moved on yet.' + link;
     } else if (event === 'approved') {
       subject = (a.cycle_no || a.id) + ': approved';
       body = 'Hello ' + to.name + ',\n\nYour ' + what + ' has been approved. The last approval was given by ' + by + '.' + link;
@@ -796,6 +838,28 @@ route('POST', '/api/pms/approval/return', async ({ actor, body }) => {
   return pmsPayload(actor, k.emp, k.type, k.year);
 });
 
+// The CHRO can reopen an approved form (not their own): it goes back to the employee as a draft and the next submit makes a new version.
+// The approved copy is kept in the versions (made now for a form that was approved before versions existed).
+route('POST', '/api/pms/reopen', async ({ actor, body }) => {
+  const k = pmsKey(body, actor);
+  await pmsAccess(actor, k.emp);
+  const st = await pmsApprovers();
+  if (!st.chro || st.chro !== actor.id || k.emp === actor.id) throw new HttpError(403, 'Only the CHRO can reopen an approved appraisal (and not their own).');
+  const note = text(body.note, 1000);
+  if (!note) throw bad('Write the reason for reopening it.');
+  const a = (await q(`SELECT * FROM pms_appraisals WHERE emp = $1 AND type = $2 AND year = $3`, [k.emp, k.type, k.year])).rows[0];
+  if (!a || a.stage !== 5) throw new HttpError(409, 'Only an approved appraisal can be reopened.');
+  if (!(await q(`SELECT 1 FROM pms_versions WHERE appraisal_id = $1 AND version = $2`, [a.id, Math.max(1, a.version)])).rows[0]) {
+    const ap = (await q(`SELECT actor, at FROM pms_approvals WHERE appraisal_id = $1 AND action = 'approved' ORDER BY id DESC LIMIT 1`, [a.id])).rows[0] || {};
+    await pmsCloseVersion(a, 'Approved', ap.actor || null, '', ap.at || null);
+  }
+  const r = await q(`UPDATE pms_appraisals SET stage = 0, status = 'Draft', version = GREATEST(version, 1), updated_at = now() WHERE id = $1 AND stage = 5`, [a.id]);
+  if (!r.rowCount) throw new HttpError(409, 'Someone else just changed this appraisal. Reopen it and try again.');
+  await q(`INSERT INTO pms_approvals (appraisal_id, level, actor, action, note) VALUES ($1, 0, $2, 'reopened', $3)`, [a.id, actor.id, note]);
+  notifyPms(a, 'reopened', a.emp, actor.name, note);
+  return pmsPayload(actor, k.emp, k.type, k.year);
+});
+
 // ----- The PDF on Page 1: one per form, attached by the employee while the form is with them -----
 const PMS_MAX_PDF = 5 * 1024 * 1024;
 route('POST', '/api/pms/file/upload', async ({ actor, body }) => {
@@ -813,6 +877,7 @@ route('POST', '/api/pms/file/upload', async ({ actor, body }) => {
   if (buf.length > PMS_MAX_PDF) throw bad('The PDF must be 5 MB or smaller.');
   if (buf.slice(0, 5).toString('latin1') !== '%PDF-') throw bad('The file content is not a PDF.');
   if (!a) {
+    await pmsCheckStart(k, a);
     await q(`INSERT INTO pms_appraisals (id, emp, type, year, cycle_no) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (emp, type, year) DO NOTHING`, [no + '-' + PMS_TYPE_CODE[k.type], k.emp, k.type, k.year, no]);
     a = (await q(`SELECT id, status, stage, l1, l2, l3, l4, file_id FROM pms_appraisals WHERE emp = $1 AND type = $2 AND year = $3`, [k.emp, k.type, k.year])).rows[0];
   }
@@ -851,8 +916,43 @@ route('POST', '/api/pms/version/open', async ({ actor, body }) => {
                         FROM pms_versions v JOIN pms_appraisals a ON a.id = v.appraisal_id LEFT JOIN users su ON su.id = v.submitted_by LEFT JOIN users eu ON eu.id = v.ended_by
                        WHERE a.emp = $1 AND a.type = $2 AND a.year = $3 AND v.version = $4`, [k.emp, k.type, k.year, n])).rows[0];
   if (!v) throw new HttpError(404, 'That version is not available.');
-  return v;
+  const pv = (await q(`SELECT v.version, v.snapshot->'kras' AS kras FROM pms_versions v JOIN pms_appraisals a ON a.id = v.appraisal_id
+                        WHERE a.emp = $1 AND a.type = $2 AND a.year = $3 AND v.version < $4 ORDER BY v.version DESC LIMIT 1`, [k.emp, k.type, k.year, n])).rows[0];
+  return { ...v, prev: pv ? { version: pv.version, kras: pv.kras || [] } : null };
 });
+
+// ----- Reminders: runs every hour -----
+// An approver who has had a form for PMS_REMIND_DAYS days (default 3) gets a reminder, again every PMS_REMIND_DAYS days.
+// A form that has waited at one level for PMS_ESCALATE_DAYS days (default 7) is reported once to the CHRO. 0 switches either off.
+const pmsDays = (v, d) => { const n = parseInt(v, 10); return Number.isFinite(n) && n >= 0 ? n : d; };
+async function pmsReminders() {
+  const remind = pmsDays(process.env.PMS_REMIND_DAYS, 3), escalate = pmsDays(process.env.PMS_ESCALATE_DAYS, 7);
+  const since = `(SELECT max(h.at) FROM pms_approvals h WHERE h.appraisal_id = a.id)`;
+  try {
+    if (remind) {
+      // The UPDATE claims each form, so two copies of the server never send the same reminder.
+      const due = (await q(`UPDATE pms_appraisals a SET reminded_at = now()
+                             WHERE a.stage BETWEEN 1 AND 4 AND ${since} < now() - make_interval(days => $1)
+                               AND (a.reminded_at IS NULL OR a.reminded_at < ${since} OR a.reminded_at < now() - make_interval(days => $1))
+                             RETURNING a.*, ${since} AS waiting_since`, [remind])).rows;
+      for (const a of due) await notifyPms(a, 'reminder', a['l' + a.stage], '', fmtDate(a.waiting_since));
+    }
+    if (escalate) {
+      const chro = (await pmsApprovers()).chro;
+      if (chro) {
+        const due = (await q(`UPDATE pms_appraisals a SET escalated_at = now()
+                               WHERE a.stage BETWEEN 1 AND 4 AND ${since} < now() - make_interval(days => $1)
+                                 AND (a.escalated_at IS NULL OR a.escalated_at < ${since})
+                                 AND COALESCE(CASE a.stage WHEN 1 THEN a.l1 WHEN 2 THEN a.l2 WHEN 3 THEN a.l3 ELSE a.l4 END, '') <> $2
+                               RETURNING a.*, ${since} AS waiting_since`, [escalate, chro])).rows;
+        for (const a of due) {
+          const h = (await q(`SELECT name FROM users WHERE id = $1`, [a['l' + a.stage]])).rows[0];
+          await notifyPms(a, 'stuck', chro, (h ? h.name : 'nobody') + ' (L' + a.stage + ' ' + PMS_LEVEL_NAMES[a.stage - 1] + ')', fmtDate(a.waiting_since));
+        }
+      }
+    }
+  } catch (e) { console.error('PMS reminders failed: ' + e.message); }
+}
 
 // The Approval Center: everything that is waiting for the signed-in person right now, oldest first.
 // canSee: HODs and finance always have the tab; anyone else gets it once they are named as an approver on an appraisal.
@@ -1160,6 +1260,8 @@ const server = http.createServer(async (req, res) => {
     await q(`UPDATE users u SET reporting_to = (SELECT h.id FROM users h WHERE h.role = 'manager' AND h.dept = u.dept AND h.id <> u.id ORDER BY h.id LIMIT 1) WHERE u.reporting_to IS NULL`);
   } catch (e) { console.error('Cannot connect to the database at ' + db.describe() + ':\n' + db.explain(e)); process.exit(1); }
   server.listen(PORT, () => {
+    setTimeout(pmsReminders, 60 * 1000);
+    setInterval(pmsReminders, 60 * 60 * 1000);
     console.log(`Travel Desk is running at http://localhost:${PORT}`);
     // Settings that are unsafe on a live site. APP_URL starting with https:// means this is the real, public copy.
     const live = /^https:/i.test(process.env.APP_URL || '');
