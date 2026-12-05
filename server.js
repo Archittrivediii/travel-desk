@@ -870,12 +870,14 @@ route('POST', '/api/pms/file/upload', async ({ actor, body }) => {
   let a = (await q(`SELECT id, status, stage, l1, l2, l3, l4, file_id FROM pms_appraisals WHERE emp = $1 AND type = $2 AND year = $3`, [k.emp, k.type, k.year])).rows[0];
   const R = pmsRights(actor, acc, a);
   if (!R.self) throw a && a.stage > 0 ? pmsNoEdit(a) : new HttpError(403, 'Only the employee can attach the PDF.');
-  const name = text(body.name, 200).replace(/[\\/\r\n"\x00-\x1f]/g, '_');
-  if (!/\.pdf$/i.test(name)) throw bad('Attach a PDF file.');
+  let name = text(body.name, 200).replace(/[\\/\r\n"\x00-\x1f]/g, '_');
+  if (!name) throw bad('Attach a PDF file.');
+  if (!/\.pdf$/i.test(name)) name = name.slice(0, 196) + '.pdf';
   const buf = Buffer.from(String(body.data || ''), 'base64');
   if (!buf.length) throw bad('The file is empty.');
   if (buf.length > PMS_MAX_PDF) throw bad('The PDF must be 5 MB or smaller.');
-  if (buf.slice(0, 5).toString('latin1') !== '%PDF-') throw bad('The file content is not a PDF.');
+  // The PDF format allows a few bytes before the %PDF- header (some scanners and Windows tools add them).
+  if (!buf.slice(0, 1024).toString('latin1').includes('%PDF-')) throw bad('The file content is not a PDF.');
   if (!a) {
     await pmsCheckStart(k, a);
     await q(`INSERT INTO pms_appraisals (id, emp, type, year, cycle_no) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (emp, type, year) DO NOTHING`, [no + '-' + PMS_TYPE_CODE[k.type], k.emp, k.type, k.year, no]);

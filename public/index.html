@@ -162,6 +162,7 @@ td input{width:96px;background:var(--surface-2);border:1px solid var(--line);bor
 .ppdf{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:6px 8px;border-top:1px solid var(--wgrid);font-size:12px;color:var(--ink);background:var(--wbg)}
 .ppl{font-weight:700}.pdfs{opacity:.8}.pph{opacity:.75;flex-basis:100%;font-size:11px}
 .pdfl{color:var(--accent,#0a5b73);text-decoration:underline;word-break:break-all}
+.pdfn{font-weight:700}.pdfn.bad{color:var(--bad)}
 .pver{font-size:11px;font-weight:700;white-space:nowrap}
 .vwrap{padding:6px 8px 14px;font-size:12px;color:var(--ink)}
 .vhbar{display:flex;align-items:center;gap:12px;margin-bottom:8px}.vht{font-weight:700}
@@ -769,7 +770,7 @@ function pmsInit(p){
   UI.pms=UI.pms||{};UI.pms.p=p;UI.pms.dirty=false;UI.pms.loading=false;UI.pms.err='';UI.pms.msg='';
   UI.pms.emp=p.employee.id;UI.pms.type=p.appraisal.type;UI.pms.year=p.appraisal.year;
   UI.pms.vrows=((p.values&&p.values.rows)||[]).map(function(r){return {ord:r.ord,lvl:r.lvl,code:r.code||'',label:r.label,marks:pnum(r.marks),selfAch:pnum(r.selfAch)==null?'':pnum(r.selfAch),mgrAch:pnum(r.mgrAch)==null?'':pnum(r.mgrAch),remarks:r.remarks||''}});
-  UI.pms.vweight=p.values&&p.values.weight!=null?Number(p.values.weight):20;UI.pms.page=UI.pms.page||1;UI.pms.editor=null;UI.pms.tlEdit=null;UI.pms.vhOpen=false;UI.pms.vview=null;
+  UI.pms.vweight=p.values&&p.values.weight!=null?Number(p.values.weight):20;UI.pms.page=UI.pms.page||1;UI.pms.editor=null;UI.pms.tlEdit=null;UI.pms.vhOpen=false;UI.pms.vview=null;UI.pms.pdfNote=null;
   UI.pms.ap={l1:'',l2:'',l3:''};((p.approval&&p.approval.chain)||[]).slice(0,3).forEach(function(c,i){UI.pms.ap['l'+(i+1)]=c.id||''});
   UI.pms.aps=p.approval&&p.approval.settings?{chro:p.approval.settings.chro||'',fh:Object.assign({},p.approval.settings.fh)}:null;
   UI.pms.cm=Object.assign({appraiser:'',action:'',reviewer:'',appraisee:'',hr:''},p.comments||{});
@@ -932,17 +933,27 @@ function viewPmsPdf(P,p,can){
   var info=f?'<a class="pdfl" href="/api/pms/file/'+esc(f.id)+'" target="_blank" rel="noopener" download title="Download this PDF">'+esc(f.name)+'</a> <span class="pdfs">('+pmsFileSize(f.size)+')</span>':'<span class="pdfs">No PDF attached yet</span>';
   var btns=editable?'<input type="file" id="pdf-in" data-pdf accept="application/pdf,.pdf" hidden><button class="wbtn" type="button" data-act="pdf-pick">'+(f?'Replace PDF':'Attach PDF')+'</button>'+(f?'<button class="wbtn" type="button" data-act="pdf-del">Remove</button>':''):'';
   var hint=editable?'Attach one PDF with what you did on the tasks given by the company (up to 5 MB). It is needed to submit.':(can.self&&!p.appraisal.no?'Save the goals first (this creates the PMS number), then attach the PDF.':'');
-  return '<div class="ppdf"><span class="ppl">Supporting PDF</span>'+info+btns+(hint?'<span class="pph">'+esc(hint)+'</span>':'')+'</div>';
+  var n=P.pdfNote,note='<span id="pdf-note" class="pdfn'+(n&&n.bad?' bad':'')+'" role="status">'+esc(n?n.t:'')+'</span>';
+  return '<div class="ppdf"><span class="ppl">Supporting PDF</span>'+info+btns+note+(hint?'<span class="pph">'+esc(hint)+'</span>':'')+'</div>';
 }
+// What happened to the last PDF pick, shown in the PDF row (and as a toast), so a problem is never silent.
+function pdfNote(t,bad){var P=UI.pms;if(!P)return;P.pdfNote={t:t,bad:!!bad};if(bad)toast(t);var e=document.getElementById('pdf-note');if(e){e.textContent=t;e.className='pdfn'+(bad?' bad':'')}}
 function pdfPicked(inp){
   var P=UI.pms,f=inp.files&&inp.files[0];inp.value='';
   if(!P||!P.p||!f)return;
-  if(P.dirty){pmsMsg('You have unsaved changes. Save them first, then attach the PDF.');return}
-  if(!/\.pdf$/i.test(f.name)){pmsMsg('Choose a PDF file.');return}
-  if(f.size>5*1024*1024){pmsMsg('The PDF must be 5 MB or smaller.');return}
+  if(P.dirty){pdfNote('You have unsaved changes on this page. Press Save first, then attach the PDF again.',true);return}
+  // Phones sometimes give a file name without ".pdf": the file type is enough then.
+  if(!/\.pdf$/i.test(f.name)&&f.type!=='application/pdf'){pdfNote('"'+f.name+'" is not a PDF. Choose a PDF file.',true);return}
+  if(f.size>5*1024*1024){pdfNote('"'+f.name+'" is '+pmsFileSize(f.size)+'. The PDF must be 5 MB or smaller.',true);return}
+  var name=/\.pdf$/i.test(f.name)?f.name:f.name+'.pdf';
+  pdfNote('Uploading '+name+' ('+pmsFileSize(f.size)+')...');
   var rd=new FileReader();
-  rd.onload=function(){run(api('POST','/api/pms/file/upload',{emp:P.emp,type:P.type,year:P.year,name:f.name,data:String(rd.result).split(',')[1]||''}),'PDF attached',function(r){pmsInit(r);UI.pms.msg='PDF attached.'})};
-  rd.onerror=function(){pmsMsg('The file could not be read.')};
+  rd.onload=function(){
+    api('POST','/api/pms/file/upload',{emp:P.emp,type:P.type,year:P.year,name:name,data:String(rd.result).split(',')[1]||''})
+      .then(function(r){pmsInit(r);UI.pms.msg='PDF attached.';UI.pms.pdfNote={t:'PDF attached.',bad:false};toast('PDF attached');render()})
+      .catch(function(e){pdfNote((e&&e.message)||'The PDF could not be attached.',true)});
+  };
+  rd.onerror=function(){pdfNote('The file could not be read. Try choosing it again.',true)};
   rd.readAsDataURL(f);
 }
 function viewPmsVersions(P,p){
@@ -1302,7 +1313,7 @@ document.addEventListener('click',function(e){
     if(!rt){fail(new Error('Write the reason for sending it back.'));return}
     if(!window.confirm('Send this appraisal back to the employee?'))return;
     return run(api('POST','/api/pms/approval/return',{emp:Ra,type:Rt,year:Ry,note:rt}),'Sent back',function(){pcAfter(Ra,Rt,Ry)})}
-  else if(a==='pdf-pick'){var pi=document.getElementById('pdf-in');if(pi)pi.click();return}
+  else if(a==='pdf-pick'){var Pp=UI.pms;if(Pp&&Pp.dirty){pdfNote('You have unsaved changes on this page. Press Save first, then attach the PDF.',true);return}var pi=document.getElementById('pdf-in');if(pi)pi.click();return}
   else if(a==='pdf-del'){
     var Pz=UI.pms;if(!Pz||!Pz.p)return;
     if(Pz.dirty){pmsMsg('You have unsaved changes. Save them first.');return}
