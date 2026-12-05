@@ -928,11 +928,13 @@ function pmsVerLabel(p){
 }
 function pmsFileSize(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB'}
 function pmsDate(x){return x?new Date(x).toLocaleDateString('en-GB'):''}
+// The supporting PDF belongs to the Annual Appraisal only, and is optional.
 function viewPmsPdf(P,p,can){
+  if(P.type!=='Annual Appraisal')return '';
   var f=p.file,editable=!!can.self&&!!p.appraisal.no&&!p.blocked;
   var info=f?'<a class="pdfl" href="/api/pms/file/'+esc(f.id)+'" target="_blank" rel="noopener" download title="Download this PDF">'+esc(f.name)+'</a> <span class="pdfs">('+pmsFileSize(f.size)+')</span>':'<span class="pdfs">No PDF attached yet</span>';
   var btns=editable?'<input type="file" id="pdf-in" data-pdf accept="application/pdf,.pdf" hidden><button class="wbtn" type="button" data-act="pdf-pick">'+(f?'Replace PDF':'Attach PDF')+'</button>'+(f?'<button class="wbtn" type="button" data-act="pdf-del">Remove</button>':''):'';
-  var hint=editable?'Attach one PDF with what you did on the tasks given by the company (up to 5 MB). It is needed to submit.':(can.self&&!p.appraisal.no?'Save the goals first (this creates the PMS number), then attach the PDF.':'');
+  var hint=editable?'Attach one PDF with what you did on the tasks given by the company (up to 5 MB). This is optional.':(can.self&&!p.appraisal.no?'Save the goals first (this creates the PMS number), then attach the PDF.':'');
   var n=P.pdfNote,note='<span id="pdf-note" class="pdfn'+(n&&n.bad?' bad':'')+'" role="status">'+esc(n?n.t:'')+'</span>';
   return '<div class="ppdf"><span class="ppl">Supporting PDF</span>'+info+btns+note+(hint?'<span class="pph">'+esc(hint)+'</span>':'')+'</div>';
 }
@@ -970,7 +972,7 @@ function viewPmsVersions(P,p){
     var cm=sn.comments||{},labels=[['appraiser','Appraiser comments'],['action','Specific action'],['reviewer','Reviewer comments'],['appraisee','Appraisee comments'],['hr','HR comment']];
     var cmh=labels.filter(function(l){return cm[l[0]]}).map(function(l){return '<div class="vcm"><b>'+l[1]+'</b><div>'+esc(cm[l[0]])+'</div></div>'}).join('');
     var pdf=sn.file?'<a class="pdfl" href="/api/pms/file/'+esc(sn.file.id)+'" target="_blank" rel="noopener" download>'+esc(sn.file.name)+'</a> <span class="pdfs">('+pmsFileSize(sn.file.size)+')</span>':'<span class="pdfs">No PDF</span>';
-    var sum='<div class="vsum"><b>Version '+v.version+'</b> &middot; '+esc(v.outcome)+(v.endedBy?' by '+esc(v.endedBy):'')+' on '+esc(pmsDate(v.endedAt))+(v.submittedBy?' &middot; submitted by '+esc(v.submittedBy)+' on '+esc(pmsDate(v.submittedAt)):'')+(v.note?'<div>Reason: '+esc(v.note)+'</div>':'')+'<div>Supporting PDF: '+pdf+'</div><div class="vro">This is a read-only copy of the form as it stood when this version ended.</div>'+(v.prev?'<div style="margin-top:4px">'+pmsDiffNote(v.prev,sn.kras.length)+'</div>':'')+'</div>';
+    var sum='<div class="vsum"><b>Version '+v.version+'</b> &middot; '+esc(v.outcome)+(v.endedBy?' by '+esc(v.endedBy):'')+' on '+esc(pmsDate(v.endedAt))+(v.submittedBy?' &middot; submitted by '+esc(v.submittedBy)+' on '+esc(pmsDate(v.submittedAt)):'')+(v.note?'<div>Reason: '+esc(v.note)+'</div>':'')+(sn.file?'<div>Supporting PDF: '+pdf+'</div>':'')+'<div class="vro">This is a read-only copy of the form as it stood when this version ended.</div>'+(v.prev?'<div style="margin-top:4px">'+pmsDiffNote(v.prev,sn.kras.length)+'</div>':'')+'</div>';
     return '<div class="kscroll cs"><div class="vwrap">'+head+sum+tbl+cmh+'</div></div>';
   }
   var cur='';

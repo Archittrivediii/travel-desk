@@ -700,11 +700,9 @@ async function pmsApprovalInfo(actor, acc, emp, a, no) {
   const canPick = stage === 0 && acc.self && !!a;
   const last = hist[hist.length - 1];
   const vt = a && a.version ? ' (v' + a.version + ')' : '';
-  const needFile = stage === 0 && acc.self && !!a && !a.file_id;
   let text;
   if (!no) text = 'Save the goals on Page 1 first. That creates the PMS number.';
   else if (!a) text = 'Save this form first, then send it for approval.';
-  else if (needFile) text = 'Attach the PDF on Page 1 first (what you did on the tasks given by the company), then submit.';
   else if (stage === 5) text = 'Approved on ' + fmtDate(last && last.at) + vt + '.';
   else if (stage === 0 && wasReopened) text = 'Reopened by ' + lastAct.by + ' on ' + fmtDate(lastAct.at) + ': ' + lastAct.note + (acc.self ? ' Make your changes and submit it again.' : '');
   else if (stage === 0 && wasReturned) text = 'Sent back by ' + lastAct.by + ' on ' + fmtDate(lastAct.at) + ': ' + lastAct.note + (acc.self ? ' Make your changes and submit it again.' : '');
@@ -717,7 +715,7 @@ async function pmsApprovalInfo(actor, acc, emp, a, no) {
     const us = (await q(`SELECT id, name, COALESCE(email, '') AS email, dept FROM users ORDER BY name`)).rows;
     settings = { chro: st.chro, fh: st.fh, depts: [...new Set(us.map((u) => u.dept))].sort(), users: us };
   }
-  return { stage, chain, steps, finalStatus: stage === 5 ? 'Approved' : '', canPick, canSubmit: (stage === 0 && acc.self && !!a && !needFile) || mine, canReturn: mine, canReopen: stage === 5 && !!st.chro && st.chro === actor.id && emp.id !== actor.id, final: mine && !next, text, options, settings };
+  return { stage, chain, steps, finalStatus: stage === 5 ? 'Approved' : '', canPick, canSubmit: (stage === 0 && acc.self && !!a) || mine, canReturn: mine, canReopen: stage === 5 && !!st.chro && st.chro === actor.id && emp.id !== actor.id, final: mine && !next, text, options, settings };
 }
 
 // ----- Versions: a copy of the form is kept each time a round ends (sent back, or approved) -----
@@ -793,7 +791,6 @@ route('POST', '/api/pms/approval/submit', async ({ actor, body }) => {
     const g = (await q(`SELECT count(*)::int AS n, COALESCE(sum(weight), 0) AS w FROM pms_kras WHERE appraisal_id = $1`, [a.id])).rows[0];
     if (!g.n) throw new HttpError(409, 'Save the KRA table on Page 1 before you submit.');
     if (Math.abs(Number(g.w) - 100) > 0.0001) throw new HttpError(409, 'The weightage total on Page 1 must be 100 before you submit (it is ' + Number(g.w) + ').');
-    if (!a.file_id) throw new HttpError(409, 'Attach the PDF on Page 1 before you submit (what you did on the tasks given by the company).');
     const st = await pmsApprovers();
     if (!st.chro) throw new HttpError(409, 'The CHRO has not been set yet. Ask the finance admin to set it at the bottom of Page 6.');
     const [l1, l2, l3] = [body.l1, body.l2, body.l3].map((v) => text(v, 20) || null);
@@ -860,10 +857,11 @@ route('POST', '/api/pms/reopen', async ({ actor, body }) => {
   return pmsPayload(actor, k.emp, k.type, k.year);
 });
 
-// ----- The PDF on Page 1: one per form, attached by the employee while the form is with them -----
+// ----- The PDF on Page 1 of the Annual Appraisal: optional, one per form, attached by the employee while the form is with them -----
 const PMS_MAX_PDF = 5 * 1024 * 1024;
 route('POST', '/api/pms/file/upload', async ({ actor, body }) => {
   const k = pmsKey(body, actor);
+  if (k.type !== 'Annual Appraisal') throw bad('The PDF is attached only to the Annual Appraisal.');
   const acc = await pmsAccess(actor, k.emp);
   const no = await pmsNumber(k.emp, k.year);
   if (!no) throw new HttpError(409, 'Save the goals on this page first (this creates the PMS number), then attach the PDF.');
